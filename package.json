@@ -1,0 +1,16 @@
+{
+  "name": "rclaw-sdk",
+  "version": "1.0.0",
+  "type": "module",
+  "main": "dist/rclaw-sdk.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc && node esbuild.config.mjs",
+    "bundle": "node esbuild.config.mjs"
+  },
+  "devDependencies": {
+    "@tauri-apps/api": "^2.0.0",
+    "esbuild": "^0.20.0",
+    "typescript": "^5.0.0"
+  }
+}
