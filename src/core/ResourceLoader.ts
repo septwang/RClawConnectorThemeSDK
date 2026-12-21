@@ -10,10 +10,15 @@
  *
  * 工作流程：
  *   1. loadManifest('/default/manifest.json') → 获取资源清单
- *   2. loadAll() → 逐项加载 CSS/JS/HTML 组件
+ *   2. loadAll() → 加载 CSS / HTML 组件 / 皮肤
  *      - CSS：读取内容，注入 <style> 到 <head>
- *      - JS：读取内容，new Function() 执行
  *      - HTML 组件：读取内容，缓存到内存
+ *
+ * ★ 主题 ESM 改造后不再由这里执行 JS ★
+ *   主题的 js 现在是原生 ESM，由主题自己的 index.html 用
+ *   `<script type="module" src="./js/main.js">` 加载（manifest 里只有 entry）。
+ *   原来那条"读成字符串 → new Function(exports, src) 执行"的路已删除：
+ *   它既让主题无法 import/export，又有一个文件语法错就整批 reject 的隐患。
  *
  * @example
  * const loader = new ResourceLoader(debug);
@@ -33,7 +38,6 @@ export class ResourceLoader {
     /** 已加载的资源集合 */
     private resources: LoadedResources = {
         css: [],
-        js: [],
         html: {}
     };
 
@@ -197,10 +201,9 @@ export class ResourceLoader {
             tasks.push(this.loadCSS(cssUrl));
         }
 
-        // 并行加载所有 JS
-        for (const jsUrl of this.manifest.js) {
-            tasks.push(this.loadJS(jsUrl));
-        }
+        // ★ 这里原来还有一段"并行加载所有 JS（new Function 执行）"★
+        //   主题 ESM 改造后删掉了：js 由主题自己的 <script type="module"> 加载，
+        //   manifest 里不再有 js 列表（只有 entry）。
 
         // 并行加载所有 HTML 组件
         for (const [name, htmlUrl] of Object.entries(this.manifest.components)) {
@@ -323,36 +326,16 @@ export class ResourceLoader {
     }
 
     // ========================================================================
-    // JS 加载
+    // （原来的 JS 加载已删除 —— 主题 ESM 改造）
     // ========================================================================
-
-    /**
-     * 加载 JS 文件并执行
-     *
-     * 使用 new Function() 执行代码，比 eval() 更安全。
-     * 传入 exports 对象，模块的导出可以通过 exports.xxx 访问。
-     *
-     * @param url - JS 文件路径，如 '/default/js/app.js'
-     * @returns 模块的 exports 对象
-     *
-     * @example
-     * const module = await loader.loadJS('/default/js/app.js');
-     */
-    async loadJS(url: string): Promise<any> {
-        if (this.debug) {
-            console.log('[ResourceLoader] 加载 JS:', url);
-        }
-
-        const jsText = await this.readFile(url);
-
-        // 用 Function 执行 JS 代码，传入 exports 对象
-        const moduleExports: any = {};
-        const func = new Function('exports', jsText);
-        func(moduleExports);
-
-        this.resources.js.push(moduleExports);
-        return moduleExports;
-    }
+    //
+    // 这里曾经是 loadJS()：readFile(url) 拿到源码字符串 → new Function('exports', src) 执行。
+    // 删除原因（两条都是硬伤）：
+    //   ① 主题里写 import/export 就是语法错 —— 主题因此结构上不可能 ESM；
+    //   ② loadAll 用 Promise.all 并发执行，一个文件语法错会让整批 reject，
+    //      整个主题起不来（不只是这一个文件失效）。
+    // 现在主题的 js 由它自己的 <script type="module" src="./js/main.js"> 加载，
+    // 由浏览器按 URL 解析依赖，DevTools 里也是真文件名。
 
     // ========================================================================
     // HTML 组件加载

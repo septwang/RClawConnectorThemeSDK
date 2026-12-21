@@ -16,11 +16,87 @@
  * 所有 API 端点来源：g:\workspace\RClaw-linux\src\channels\handlers
  */
 
-import type { Agent, Session, Message, Task, TokenUsage, Tool, Plugin } from '../types/index.js';
+import type { Agent, Session, Message, Task, TokenUsage, Tool, Plugin, AgentState } from '../types/index.js';
+import { SystemText } from './SystemText.js';
+import { parseHistoryItems, type ProcessItem } from './ProcessText.js';
+
+/**
+ * API 错误（带码 + 后端附加字段）
+ *
+ * 【为什么需要这个类】
+ *   后端只下发 code，前端只认 code —— 但 code 要能穿过 Rust → 外壳 → SDK
+ *   一路到这里。Rust 抛上来的是【错误体的 JSON 字符串】（见 src-tauri 的 http.rs），
+ *   这里解析出来，把 code 和附加字段挂到 Error 上。
+ *
+ * 【附加字段直接铺在实例上，不包一层 data】
+ *   后端把附加数据放在错误体顶层（如 remainingSeconds）。包一层 err.data 会
+ *   多一层容器、多一处改名、Rust 侧还要手写字段白名单；直接 Object.assign
+ *   铺上去，调用点就是 err.remainingSeconds，和后端【同名】。
+ *
+ * 用法：
+ *   try { await sdk.api.request('/api/auth/login', 'POST', {...}); }
+ *   catch (e) {
+ *     sdk.text.auth(e.code, e)     // 直接把整个 error 当模板变量传
+ *   }
+ */
+export class ApiError extends Error {
+    /** 后端下发的码（AUTH_CODES / 其它域），拿不到时为 '' */
+    public code: string;
+    /** HTTP 状态码（能从文案里解出来时） */
+    public status: number;
+    /** 后端错误体里的附加字段会铺在实例上，比如 remainingSeconds */
+    [key: string]: any;
+
+    constructor(message: string, code = '', status = 0) {
+        super(message);
+        this.name = 'ApiError';
+        this.code = code;
+        this.status = status;
+    }
+}
+
+/**
+ * 把 Rust 抛上来的错误串解析成 ApiError
+ *
+ * 两种形状：
+ *   1) 后端错误体的 JSON：{"ok":false,"code":"AUTH_ACCOUNT_LOCKED","message":"…","remainingSeconds":42}
+ *      → code / message 各自归位，【其余字段原样铺到实例上】（remainingSeconds 等）
+ *   2) 纯文本："HTTP 请求失败 (状态码: 404)" → code 为空，只保留文案与状态码
+ */
+export function toApiError(raw: any): ApiError {
+    const text = typeof raw === 'string' ? raw : (raw && raw.message) || String(raw);
+
+    let status = 0;
+    const m = text.match(/状态码:\s*(\d{3})/);
+    if (m) status = parseInt(m[1], 10);
+
+    const trimmed = text.trim();
+    if (trimmed.startsWith('{')) {
+        try {
+            const obj = JSON.parse(trimmed);
+            if (obj && typeof obj === 'object') {
+                const code = String(obj.code || '').trim();
+                const msg = String(obj.message || obj.error || '').trim();
+                // 把 ok / code / message / error 之外的字段铺到实例上（后端加字段零成本）
+                const { ok, code: _c, message: _m, error: _e, ...extra } = obj;
+                void ok; void _c; void _m; void _e;
+                const err = new ApiError(msg || text, code, status);
+                return Object.assign(err, extra);
+            }
+        } catch {
+            /* 不是 JSON，走纯文本分支 */
+        }
+    }
+
+    return new ApiError(text, '', status);
+}
 
 export class ApiClient {
     /** 是否开启调试模式，开启后控制台打印请求/响应日志 */
     private debug: boolean;
+
+    /** 系统文案（解析历史里的过程/思考时翻 title 用；和 SDK 主实例共用一个） */
+    private text: SystemText;
 
     /** 请求 ID 自增计数器，用于唯一标识每个请求 */
     private requestId: number = 0;
@@ -39,8 +115,9 @@ export class ApiClient {
      * 构造函数
      * @param debug - 是否开启调试模式
      */
-    constructor(debug: boolean = false) {
+    constructor(debug: boolean = false, text?: SystemText) {
         this.debug = debug;
+        this.text = text ?? new SystemText();
         this.setupMessageListener();
     }
 
@@ -69,7 +146,11 @@ export class ApiClient {
                 var result = data.result;
                 if (result && result.ok && result.data !== undefined) {
                     pending.resolve(result.data);
+                } else if (result && result.ok === false) {
+                    // 失败：把 code 解出来，调用方用 err.code 判断（后端只下发码）
+                    pending.reject(toApiError(result.error));
                 } else {
+                    // 其它形状保持原样透传，不擅自改语义
                     pending.resolve(result);
                 }
             }
@@ -168,6 +249,126 @@ export class ApiClient {
     }
 
     /**
+     * 获取 Agent 模版
+     *
+     * 路由：GET /api/templates
+     *
+     * ★ 返回整个对象（含 total），不光是数组 ★
+     *   服务端除了 templates 还给了 total，前端要用个数做渲染（分页 / 空态）。
+     *   缺 total 时这里用数组长度兜底，保证调用方一定能拿到一个数字。
+     *
+     * 模版字段（服务端当前就返回这些，多余字段原样透传）：
+     *   key / order / builtin / badge{zh,en} / name{zh,en} / desc{zh,en}
+     *   agentDoc{zh,en} / iconSvg（完整 <svg> 字符串）/ files{claude,rules,soul,memory}
+     *   其中 files 的每一块也是 {zh,en}，正文里可以带 {name} / {user} 占位符。
+     *
+     * @example
+     * const { templates, total } = await api.getTemplates();
+     * console.log(total, templates[0].name.zh);
+     */
+    async getTemplates(): Promise<{ templates: any[]; total: number }> {
+        const result = await this.request('/api/templates');
+        const templates = Array.isArray(result?.templates) ? result.templates : [];
+        return {
+            templates,
+            total: typeof result?.total === 'number' ? result.total : templates.length
+        };
+    }
+
+    // ========================================================================
+    // Project 账号主人授权（跨账号邀请 / 所有权转移的待确认卡片）
+    // ========================================================================
+
+    /**
+     * 获取当前账号主人待处理的 Project 邀请 + 所有权转移请求。
+     *
+     * 路由：GET /api/projects/authorizations/pending
+     * 后端只按 JWT 的 userId 返回该账号主人可以处理的条目。
+     */
+    async getPendingProjectAuthorizations(): Promise<{
+        invitations: any[];
+        transfers: any[];
+    }> {
+        const result = await this.request('/api/projects/authorizations/pending');
+        return {
+            invitations: Array.isArray(result?.invitations) ? result.invitations : [],
+            transfers: Array.isArray(result?.transfers) ? result.transfers : [],
+        };
+    }
+
+    /**
+     * 接受 / 拒绝一条 Project 授权。
+     *
+     * 路由：POST /api/projects/authorizations/:kind/:id/respond
+     * kind: 'invitation' | 'transfer'
+     */
+    async respondProjectAuthorization(
+        kind: 'invitation' | 'transfer',
+        id: string,
+        decision: 'accept' | 'decline',
+    ): Promise<any> {
+        return await this.request(
+            '/api/projects/authorizations/' + encodeURIComponent(kind) + '/' +
+            encodeURIComponent(id) + '/respond',
+            'POST',
+            { decision },
+        );
+    }
+
+    // ========================================================================
+    // Project 工作区（只读展示）
+    // ========================================================================
+
+    /** 当前账号下 Agent 可以查看的 Project 列表（按账号内最高角色合并）。 */
+    async getProjects(): Promise<any[]> {
+        const result = await this.request('/api/projects/list');
+        return Array.isArray(result?.projects) ? result.projects : [];
+    }
+
+    /** 当前 Agent 自己的 Project 列表（不混用同账号其它 Agent 的项目）。 */
+    async getProjectsForAgent(agentId: string): Promise<{ projects: any[]; agentScoped: boolean }> {
+        const result = await this.request(
+            '/api/projects/list?agent_id=' + encodeURIComponent(agentId),
+        );
+        return {
+            projects: Array.isArray(result?.projects) ? result.projects : [],
+            agentScoped: result?.agent_scoped === true,
+        };
+    }
+
+    /** 单个 Project 只读详情（传 agentId 时以这个 Agent 的角色/权限查看）。 */
+    async getProjectDetail(projectId: string, agentId?: string): Promise<any> {
+        return await this.request(
+            '/api/projects/detail?project_id=' + encodeURIComponent(projectId) +
+            (agentId ? '&agent_id=' + encodeURIComponent(agentId) : ''),
+        );
+    }
+
+    /** Project 共享目录文件列表（只读；传 agentId 时校验该 Agent 的成员权限）。 */
+    async getProjectFiles(projectId: string, subpath: string = '', agentId?: string): Promise<any[]> {
+        const result = await this.request(
+            '/api/projects/files?project_id=' + encodeURIComponent(projectId) +
+            '&subpath=' + encodeURIComponent(subpath) +
+            (agentId ? '&agent_id=' + encodeURIComponent(agentId) : ''),
+        );
+        return Array.isArray(result?.files) ? result.files : [];
+    }
+
+    /** Project 文件内容（base64 + contentType），用于工作区只读预览。 */
+    async getProjectFileContent(projectId: string, filename: string, agentId?: string): Promise<{
+        filename: string;
+        contentType: string;
+        size: number;
+        base64: string;
+    }> {
+        return await this.request(
+            '/api/projects/files/content?project_id=' + encodeURIComponent(projectId) +
+            '&filename=' + encodeURIComponent(filename) +
+            (agentId ? '&agent_id=' + encodeURIComponent(agentId) : ''),
+        );
+    }
+
+    /**
      * 删除 Agent
      * 
      * 路由：POST /api/agents/delete
@@ -202,6 +403,33 @@ export class ApiClient {
      */
     async renameAgent(jid: string, name: string): Promise<void> {
         await this.request('/api/agents/rename', 'POST', { jid, name });
+    }
+
+    /**
+     * 给 Agent 换头像（换皮肤）
+     *
+     * 路由：POST /api/agents/avatar
+     *
+     * @param jid - Agent ID
+     * @param theme - ★ 这个皮肤属于哪个主题 ★（皮肤是主题提供的资源）
+     * @param id - 皮肤 ID（主题 manifest.skins 里的目录名，如 'girl'）
+     * @returns 合并后的完整头像数组（每个主题一份）
+     *
+     * 说明：
+     *   - 只持久化"选择"，图仍然从主题资源里取（不需要上传图片）
+     *   - 服务端不校验 id 是否真实存在（皮肤清单在主题包里，它看不到），
+     *     校验由调用方做；渲染时取不到就回退
+     *
+     * @example
+     * await api.setAgentAvatar('yanjingge', 'default', 'girl');
+     */
+    async setAgentAvatar(
+        jid: string,
+        theme: string,
+        id: string
+    ): Promise<Array<{ theme: string; id: string }> | null> {
+        const res: any = await this.request('/api/agents/avatar', 'POST', { jid, theme, id });
+        return (res && res.skin) || null;
     }
 
     /**
@@ -308,6 +536,71 @@ export class ApiClient {
     }
 
     /**
+     * 拉取过程 / 思考的历史记录（增量同步）
+     *
+     * 路由：GET /api/agents/session/trace?jid=&since=&limit=&offset=&turnId=
+     *
+     * ★ 返回的 turns[].trace 已经被解析 + 本地化成 ProcessItem[] ★
+     *   形状和实时推送的 ws.on('process'/'thinking') 里的 items 完全一样 ⇒ 主题一套渲染逻辑吃两边。
+     *
+     * 用法（本地缓存 + 滚动加载，两种模式）：
+     *   ① 往回翻（首次打开 / 用户往上翻）—— 照 session/messages 的分页路子
+     *        getSessionTrace({ jid, limit: 50, offset: 0 })    → 最新 50 轮
+     *        getSessionTrace({ jid, limit: 50, offset: 50 })   → 再往前 50 轮 …
+     *        hasMore === false 就是到底了
+     *   ② 增量（冷启动补齐"App 关着时错过的过程/思考"）
+     *        getSessionTrace({ jid, since: lastUpdated })      → 只要比游标新的（不会漏）
+     *   ★ since 给了就是增量模式，offset 被忽略 ★
+     *
+     * @param opts.jid    - Agent ID（必填）
+     * @param opts.since  - 增量游标（上次返回的 lastUpdated）；给了就走增量
+     * @param opts.offset - 往回翻的偏移（从最新一轮往回数）
+     * @param opts.limit  - 最多几轮（默认 50，服务端上限 100）
+     * @param opts.turnId - 只看某一轮
+     * @returns { turns, total, lastUpdated, hasMore }
+     *          total       = 这个 agent 一共多少轮
+     *          lastUpdated = 增量游标（下次增量带上它）
+     *          hasMore     = 往回翻时"还有更老的"；增量时"后面还有"
+     */
+    async getSessionTrace(opts: {
+        jid: string;
+        since?: number;
+        offset?: number;
+        limit?: number;
+        turnId?: string;
+    }): Promise<{
+        turns: Array<{
+            id: string;
+            user: { content: string; ts: number };
+            trace: ProcessItem[];
+            done: 0 | 1;
+            updated_at: number;
+        }>;
+        total: number;
+        lastUpdated: number;
+        hasMore: boolean;
+    }> {
+        const q: string[] = ['jid=' + encodeURIComponent(opts.jid)];
+        if (opts.since) q.push('since=' + opts.since);
+        if (opts.offset) q.push('offset=' + opts.offset);
+        if (opts.limit) q.push('limit=' + opts.limit);
+        if (opts.turnId) q.push('turnId=' + encodeURIComponent(opts.turnId));
+
+        const result = await this.request('/api/agents/session/trace?' + q.join('&'));
+        const turns = (result?.turns || []).map((t: any) => ({
+            ...t,
+            // ★ 每条元素自带 msgType，逐条按自己的走（不再靠猜标签）★
+            trace: parseHistoryItems(t?.trace, this.text),
+        }));
+        return {
+            turns,
+            total: result?.total ?? turns.length,
+            lastUpdated: result?.lastUpdated ?? 0,
+            hasMore: !!result?.hasMore,
+        };
+    }
+
+    /**
      * 获取指定会话的消息列表（分页）
      * 
      * 路由：GET /api/agents/session/messages
@@ -335,6 +628,36 @@ export class ApiClient {
             url += '&date=' + encodeURIComponent(date);
         }
         return await this.request(url);
+    }
+
+    /**
+     * 获取 Agent 的【当前状态】
+     *
+     * 路由：GET /api/agents/session/status?jid=001
+     *
+     * ★ 返回的 state 和 WS 推送的 state 是【同一个对象形状】★
+     *   后端 API 与推送都走同一个 buildAgentState(jid) ⇒ 前端两条路可以共用一个处理函数：
+     *     · 进 webview 想立刻看状态：await sdk.api.getSessionStatus(jid)
+     *     · 已经连上 WS（常态）：sdk.ws.on('state', …) 收推送，不用调本方法
+     *       （连上那一刻后端还会主动推一次 state_snapshot 全量最小状态 ⇒ 重连即自动对账）
+     *
+     * 三种形态（见 types 里的 AgentState）：
+     *   { status:'asking', ask:{…} } · { status:'idle' } · { status, failureCode?, retryCount?, retryDelayMs?, … }
+     *
+     * ★ 后端只给码（failureCode / retryDelayMs），文案由 SDK 渲染 ★
+     *   sdk.text.retry(st.retryCount, undefined, st.failureCode, st.retryDelayMs)
+     *
+     * @param jid - Agent ID
+     * @returns 状态对象（和 WS type:'state' 里的 state 完全相同）
+     *
+     * @example
+     * const st = await api.getSessionStatus('yanjingge');
+     * if (st.status === 'retrying') {
+     *     console.log(sdk.text.retry(st.retryCount, undefined, st.failureCode, st.retryDelayMs));
+     * }
+     */
+    async getSessionStatus(jid: string): Promise<AgentState> {
+        return await this.request('/api/agents/session/status?jid=' + encodeURIComponent(jid));
     }
 
     // ========================================================================
@@ -1043,9 +1366,18 @@ export class ApiClient {
      * // 注意：此方法返回的是二进制数据，通常不通过 ApiClient 调用
      * // 建议直接在 <img src="/api/agents/media?jid=001&filename=photo.jpg"> 中使用
      */
-    async getMedia(jid: string, filename: string): Promise<any> {
+    async getMedia(jid: string, filename: string, projectId: string = ''): Promise<any> {
+        // ★ 固定要 base64 ★
+        //   不传 format 时后端返回的是二进制流，前端拿不住、也没法落本地缓存；
+        //   传 format=base64 后端返回 { base64, contentType }，主题可以：
+        //     1) 先试本地：<img src="rclawmedia://media/?jid=..&filename=..">
+        //     2) 404 时调本方法拿 base64 → invoke('cache_save_media', { jid, filename, base64 })
+        //     3) 再设一次 src（这次就是本地文件，秒出，且以后不再走网络）
         return await this.request(
-            '/api/agents/media?jid=' + encodeURIComponent(jid) + '&filename=' + encodeURIComponent(filename)
+            '/api/agents/media?jid=' + encodeURIComponent(jid) +
+            '&filename=' + encodeURIComponent(filename) +
+            (projectId ? '&project_id=' + encodeURIComponent(projectId) : '') +
+            '&format=base64'
         );
     }
 
