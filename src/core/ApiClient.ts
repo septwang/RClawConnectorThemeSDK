@@ -316,6 +316,25 @@ export class ApiClient {
     }
 
     // ========================================================================
+    // 注册邀请码授权（账号主人）
+    // ========================================================================
+
+    /** 获取待处理的注册邀请码授权（仅主账号主人可读）。 */
+    async getPendingAccountInviteAuthorizations(): Promise<{ authorizations: any[] }> {
+        const result = await this.request('/api/account-invite-authorizations/pending');
+        return { authorizations: Array.isArray(result?.authorizations) ? result.authorizations : [] };
+    }
+
+    /** 同意 / 拒绝一条注册邀请码授权。 */
+    async respondAccountInviteAuthorization(id: string, decision: 'accept' | 'decline'): Promise<any> {
+        return await this.request(
+            '/api/account-invite-authorizations/' + encodeURIComponent(id) + '/respond',
+            'POST',
+            { decision },
+        );
+    }
+
+    // ========================================================================
     // Project 工作区（只读展示）
     // ========================================================================
 

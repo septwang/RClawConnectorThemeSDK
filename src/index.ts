@@ -46,6 +46,7 @@ import { ComponentManager } from './core/ComponentManager.js';
 import { SystemText } from './core/SystemText.js';
 import { AskCard } from './core/AskCard.js';
 import { ProjectAuthorizationCard } from './core/ProjectAuthorizationCard.js';
+import { AccountInviteAuthorizationCard } from './core/AccountInviteAuthorizationCard.js';
 import { ProjectWorkspace } from './core/ProjectWorkspace.js';
 import { ChatTimeline } from './core/ChatTimeline.js';
 import { PlanPanel } from './core/PlanPanel.js';
@@ -246,6 +247,9 @@ class RClawSDKClass {
      */
     public projectAuth!: ProjectAuthorizationCard;
 
+    /** 注册邀请码授权卡片（SDK 自带全局浮层，右下角）。 */
+    public inviteAuth!: AccountInviteAuthorizationCard;
+
     /**
      * Project 只读工作区（SDK 自带悬浮入口，只展示 / 查看）。
      * 也可直接 `await sdk.projectWorkspace.open(projectId)`。
@@ -346,6 +350,7 @@ class RClawSDKClass {
         // 账号主人的 Project 邀请 / 所有权转移授权卡片：SDK 自带全局浮层。
         this.projectAuth = new ProjectAuthorizationCard(this.api, this.ws, this.text);
         this.projectAuth.mount(document.body);
+        this.inviteAuth = new AccountInviteAuthorizationCard(this.api, this.ws, this.text);
         this.projectWorkspace = new ProjectWorkspace(this.api, this.text);
         this.projectWorkspace.mount(document.body);
 

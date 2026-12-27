@@ -170,6 +170,12 @@ export class WebSocketClient {
                 timestamp: rawMsg.timestamp || Date.now(),
                 raw: rawMsg,
             });
+        } else if (type === 'account_invite_authorizations_changed') {
+            this.emit('account_invite_authorizations_changed', {
+                type: 'account_invite_authorizations_changed',
+                timestamp: rawMsg.timestamp || Date.now(),
+                raw: rawMsg,
+            });
         } else {
             this.emit('message', msg);
         }
