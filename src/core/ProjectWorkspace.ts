@@ -697,7 +697,7 @@ html.rclaw-pw-resizing, html.rclaw-pw-resizing * { cursor: col-resize !important
 /* --------------------- Project delete (owner only) --------------------- */
 .rclaw-pw-delete-btn { flex: 0 0 auto; display: inline-flex; align-items: center; height: 30px; padding: 0 11px; border: 1px solid rgba(255,114,104,.35); border-radius: 999px; background: transparent; color: var(--err, #FF7268); font: inherit; font-size: 11.5px; font-weight: 600; cursor: pointer; }
 .rclaw-pw-delete-btn:hover { background: var(--err-soft, rgba(255,114,104,.13)); }
-.rclaw-pw-confirm-backdrop { position: fixed; inset: 0; z-index: 10060; display: flex; align-items: center; justify-content: center; padding: 20px; background: rgba(3,6,12,.55); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
+.rclaw-pw-confirm-backdrop { position: fixed; inset: 0; z-index: 10060; display: flex; align-items: center; justify-content: center; padding: 20px; background: rgba(3,6,12,.55); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); pointer-events: auto; }
 .rclaw-pw-confirm-card { width: min(430px, 100%); box-sizing: border-box; padding: 24px; border: 1px solid var(--hairline, rgba(255,255,255,.16)); border-radius: 22px; background: var(--glass, rgba(24,28,40,.97)); box-shadow: var(--sh-pop, 0 32px 100px rgba(0,0,0,.6)); color: var(--text, #EDEFF4); font-family: inherit; }
 .rclaw-pw-confirm-icon { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; margin-bottom: 12px; border-radius: 50%; background: var(--err-soft, rgba(255,114,104,.13)); color: var(--err, #FF7268); font-weight: 800; }
 .rclaw-pw-confirm-card h2 { margin: 0 0 8px; font-size: 20px; line-height: 1.3; }
