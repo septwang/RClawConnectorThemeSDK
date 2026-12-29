@@ -19,6 +19,7 @@ import { md as sdkMd } from './Markdown.js';
 const OVERLAY_ID = 'rclawProjectWorkspace';
 const LAUNCHER_ID = 'rclawProjectWorkspaceLauncher';
 const STYLE_ID = 'rclawProjectWorkspaceStyle';
+const DELETE_MODAL_ID = 'rclawProjectWorkspaceDeleteModal';
 const DOCK_MIN_WIDTH = 1100;
 const AGENT_STATE_PREFIX = 'rclaw.pw.agent.v1:';
 
@@ -697,7 +698,22 @@ html.rclaw-pw-resizing, html.rclaw-pw-resizing * { cursor: col-resize !important
 /* --------------------- Project delete (owner only) --------------------- */
 .rclaw-pw-delete-btn { flex: 0 0 auto; display: inline-flex; align-items: center; height: 30px; padding: 0 11px; border: 1px solid rgba(255,114,104,.35); border-radius: 999px; background: transparent; color: var(--err, #FF7268); font: inherit; font-size: 11.5px; font-weight: 600; cursor: pointer; }
 .rclaw-pw-delete-btn:hover { background: var(--err-soft, rgba(255,114,104,.13)); }
-.rclaw-pw-confirm-backdrop { position: fixed; inset: 0; z-index: 10060; display: flex; align-items: center; justify-content: center; padding: 20px; background: rgba(3,6,12,.55); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); pointer-events: auto; }
+#${DELETE_MODAL_ID} {
+  position: fixed;
+  inset: 0;
+  z-index: 10020;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: calc(env(safe-area-inset-top, 0px) + 22px) calc(env(safe-area-inset-right, 0px) + 16px) calc(env(safe-area-inset-bottom, 0px) + 22px) calc(env(safe-area-inset-left, 0px) + 16px);
+  overflow-y: auto;
+  background: rgba(3,6,12,.52);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  box-sizing: border-box;
+  pointer-events: auto;
+}
+#${DELETE_MODAL_ID}.is-open { display: flex; }
 .rclaw-pw-confirm-card { width: min(430px, 100%); box-sizing: border-box; padding: 24px; border: 1px solid var(--hairline, rgba(255,255,255,.16)); border-radius: 22px; background: var(--glass, rgba(24,28,40,.97)); box-shadow: var(--sh-pop, 0 32px 100px rgba(0,0,0,.6)); color: var(--text, #EDEFF4); font-family: inherit; }
 .rclaw-pw-confirm-icon { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; margin-bottom: 12px; border-radius: 50%; background: var(--err-soft, rgba(255,114,104,.13)); color: var(--err, #FF7268); font-weight: 800; }
 .rclaw-pw-confirm-card h2 { margin: 0 0 8px; font-size: 20px; line-height: 1.3; }
@@ -818,6 +834,7 @@ export class ProjectWorkspace {
     private deleteTarget: { projectId: string; name: string; agentId: string } | null = null;
     private deleteBusy = false;
     private deleteError = false;
+    private deleteModal: HTMLElement | null = null;
     private agentBridgeBound = false;
     private agentWorkspaces: Map<string, WorkspaceAgentState> = new Map();
     private dockRatio = 0.4;
@@ -945,6 +962,26 @@ export class ProjectWorkspace {
             host.appendChild(overlay);
         }
         this.overlay = overlay;
+
+        // 删除确认弹窗和通知弹窗一样，直接挂在 body 上，不能放在工作区遮罩层内部：
+        // 工作区在宽屏停靠布局下 pointer-events:none / backdrop-filter 会继承并截断层级。
+        let deleteModal = document.getElementById(DELETE_MODAL_ID) as HTMLElement | null;
+        if (!deleteModal) {
+            deleteModal = document.createElement('div');
+            deleteModal.id = DELETE_MODAL_ID;
+            deleteModal.addEventListener('click', (event) => this.onClick(event));
+            deleteModal.addEventListener('keydown', (event) => {
+                if ((event as KeyboardEvent).key !== 'Escape') return;
+                event.stopPropagation();
+                if (this.deleteTarget && !this.deleteBusy) {
+                    this.deleteTarget = null;
+                    this.deleteError = false;
+                    this.renderDeleteDialog();
+                }
+            });
+            document.body.appendChild(deleteModal);
+        }
+        this.deleteModal = deleteModal;
         return this;
     }
 
@@ -1174,6 +1211,7 @@ export class ProjectWorkspace {
         this.deleteTarget = null;
         this.deleteBusy = false;
         this.deleteError = false;
+        this.renderDeleteDialog();
         this.browserTabs = [];
         this.activeBrowserTabId = '';
         this.docTabs = [];
@@ -1372,6 +1410,7 @@ export class ProjectWorkspace {
         this.deleteTarget = null;
         this.deleteBusy = false;
         this.deleteError = false;
+        this.renderDeleteDialog();
         if (this.activeTab === 'browser') this.rememberBrowserTab();
         this.hideNativeBrowser();
         this.openState = false;
@@ -1961,13 +2000,13 @@ export class ProjectWorkspace {
             + '<main class="rclaw-pw-detail" id="rclawPwDetail">'
             + this.renderMain()
             + '</main>'
-            + '</div></div>'
-            + this.renderDeleteDialog();
+            + '</div></div>';
         overlay.classList.toggle('is-fullscreen', this.browserFullscreen);
         overlay.classList.toggle('is-content-tab', this.activeTab === 'doc' || this.activeTab === 'browser');
         overlay.classList.remove('is-list-collapsed');
         overlay.classList.add('is-phone-detail');
         overlay.innerHTML = html;
+        this.renderDeleteDialog();
         this.hydrateDocBody();
         if (this.activeTab === 'browser' && this.browserMode === 'native') {
             this.scheduleBrowserBounds();
@@ -1976,13 +2015,19 @@ export class ProjectWorkspace {
         this.persistAgentWorkspace();
     }
 
-    private renderDeleteDialog(): string {
+    private renderDeleteDialog(): void {
+        const modal = this.deleteModal;
+        if (!modal) return;
         const target = this.deleteTarget;
-        if (!target) return '';
+        if (!target) {
+            modal.classList.remove('is-open');
+            modal.innerHTML = '';
+            return;
+        }
         const name = target.name || this.text.get('projectWorkspace.untitled');
         const busy = this.deleteBusy;
-        return '<div class="rclaw-pw-confirm-backdrop">'
-            + '<div class="rclaw-pw-confirm-card" role="alertdialog" aria-modal="true" aria-labelledby="rclawPwDeleteTitle">'
+        modal.classList.add('is-open');
+        modal.innerHTML = '<div class="rclaw-pw-confirm-card" role="alertdialog" aria-modal="true" aria-labelledby="rclawPwDeleteTitle">'
             + '<div class="rclaw-pw-confirm-icon" aria-hidden="true">!</div>'
             + '<h2 id="rclawPwDeleteTitle">' + this.esc(this.text.get('projectWorkspace.deleteTitle')) + '</h2>'
             + '<p>' + this.esc(this.text.fillKey('projectWorkspace.deleteBody', { name })) + '</p>'
@@ -1994,7 +2039,7 @@ export class ProjectWorkspace {
             + this.esc(this.text.get('projectWorkspace.deleteCancel')) + '</button>'
             + '<button type="button" class="rclaw-pw-confirm-delete" data-pw-action="confirmDeleteProject"' + (busy ? ' disabled' : '') + '>'
             + this.esc(this.text.get(busy ? 'projectWorkspace.deleting' : 'projectWorkspace.deleteConfirm')) + '</button>'
-            + '</div></div></div>';
+            + '</div></div>';
     }
 
     private async confirmDeleteProject(): Promise<void> {
@@ -3259,6 +3304,14 @@ export class ProjectWorkspace {
     private onClick(event: Event): void {
         const target = event.target as HTMLElement | null;
         if (!target || typeof target.closest !== 'function') return;
+        if (target === this.deleteModal) {
+            if (this.deleteTarget && !this.deleteBusy) {
+                this.deleteTarget = null;
+                this.deleteError = false;
+                this.renderDeleteDialog();
+            }
+            return;
+        }
         if (target === this.overlay) { this.close(); return; }
         const closeTabEl = target.closest('[data-pw-tab-close]') as HTMLElement | null;
         if (closeTabEl) {
@@ -3292,7 +3345,7 @@ export class ProjectWorkspace {
             this.deleteBusy = false;
             this.deleteError = false;
             this.render();
-            const cancel = this.overlay?.querySelector('[data-pw-action="cancelDeleteProject"]') as HTMLElement | null;
+            const cancel = this.deleteModal?.querySelector('[data-pw-action="cancelDeleteProject"]') as HTMLElement | null;
             cancel?.focus();
             return;
         }
