@@ -1,7 +1,8 @@
 /**
- * ProjectWorkspace.ts - SDK 的 Project 只读工作区
+ * ProjectWorkspace.ts - SDK 的 Project 工作区
  *
- * 工作区只展示、查看，不提供任何编辑 / 创建 / 转交 / 删除按钮。
+ * 工作区以只读展示、查看为主，不提供编辑 / 创建 / 转交按钮；
+ * 唯一写操作：项目 owner Agent 的账号主人可以在项目详情里确认后删除项目。
  * 项目列表来自 GET /api/projects/list，详情来自 GET /api/projects/detail。
  *
  * 入口：聊天页顶栏最右侧的「工作区」按钮（`#hvChatTopbar`，与用户红框一致）；
@@ -693,6 +694,27 @@ html.rclaw-pw-resizing, html.rclaw-pw-resizing * { cursor: col-resize !important
 .rclaw-pw-task-type.is-interval { color: color-mix(in srgb, var(--c2, #5B95FF) 76%, var(--text, #EDEFF4)); }
 .rclaw-pw-task-type.is-cron { color: color-mix(in srgb, var(--warn, #E8B44A) 78%, var(--text, #EDEFF4)); }
 
+/* --------------------- Project delete (owner only) --------------------- */
+.rclaw-pw-delete-btn { flex: 0 0 auto; display: inline-flex; align-items: center; height: 30px; padding: 0 11px; border: 1px solid rgba(255,114,104,.35); border-radius: 999px; background: transparent; color: var(--err, #FF7268); font: inherit; font-size: 11.5px; font-weight: 600; cursor: pointer; }
+.rclaw-pw-delete-btn:hover { background: var(--err-soft, rgba(255,114,104,.13)); }
+.rclaw-pw-confirm-backdrop { position: fixed; inset: 0; z-index: 10060; display: flex; align-items: center; justify-content: center; padding: 20px; background: rgba(3,6,12,.55); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
+.rclaw-pw-confirm-card { width: min(430px, 100%); box-sizing: border-box; padding: 24px; border: 1px solid var(--hairline, rgba(255,255,255,.16)); border-radius: 22px; background: var(--glass, rgba(24,28,40,.97)); box-shadow: var(--sh-pop, 0 32px 100px rgba(0,0,0,.6)); color: var(--text, #EDEFF4); font-family: inherit; }
+.rclaw-pw-confirm-icon { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; margin-bottom: 12px; border-radius: 50%; background: var(--err-soft, rgba(255,114,104,.13)); color: var(--err, #FF7268); font-weight: 800; }
+.rclaw-pw-confirm-card h2 { margin: 0 0 8px; font-size: 20px; line-height: 1.3; }
+.rclaw-pw-confirm-card p { margin: 0 0 16px; color: var(--text-2, #A7AEC1); font-size: 13px; line-height: 1.65; overflow-wrap: anywhere; }
+.rclaw-pw-confirm-error { margin: -6px 0 12px; color: var(--err, #FF7268); font-size: 12px; }
+.rclaw-pw-confirm-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.rclaw-pw-confirm-actions button { height: 34px; padding: 0 16px; border-radius: 999px; font: inherit; font-size: 12px; font-weight: 650; cursor: pointer; }
+.rclaw-pw-confirm-cancel { border: 1px solid var(--line, rgba(255,255,255,.08)); background: transparent; color: var(--text-2, #A7AEC1); }
+.rclaw-pw-confirm-cancel:hover:not(:disabled) { color: var(--text, #EDEFF4); border-color: var(--hairline, rgba(255,255,255,.16)); }
+.rclaw-pw-confirm-delete { border: 1px solid rgba(255,114,104,.55); background: var(--err, #FF7268); color: #1c0708; }
+.rclaw-pw-confirm-delete:hover:not(:disabled) { filter: brightness(1.08); }
+.rclaw-pw-confirm-actions button:disabled { opacity: .55; cursor: default; }
+@media (max-width: 760px) {
+  .rclaw-pw-delete-btn { height: 29px; padding: 0 9px; }
+  .rclaw-pw-confirm-card { padding: 20px; }
+}
+
 `;
 
 type LoadState = 'idle' | 'loading' | 'ready' | 'error';
@@ -793,6 +815,9 @@ export class ProjectWorkspace {
     private activeDocTabId = '';
     private tabSeq = 0;
     private activeAgentId = '';
+    private deleteTarget: { projectId: string; name: string; agentId: string } | null = null;
+    private deleteBusy = false;
+    private deleteError = false;
     private agentBridgeBound = false;
     private agentWorkspaces: Map<string, WorkspaceAgentState> = new Map();
     private dockRatio = 0.4;
@@ -901,7 +926,15 @@ export class ProjectWorkspace {
                 const key = (event as KeyboardEvent).key;
                 if (key === 'Escape') {
                     event.stopPropagation();
-                    this.close();
+                    if (this.deleteTarget) {
+                        if (!this.deleteBusy) {
+                            this.deleteTarget = null;
+                            this.deleteError = false;
+                            this.render();
+                        }
+                    } else {
+                        this.close();
+                    }
                 } else if (key === 'Enter' && (event.target as HTMLElement)?.id === 'rclawPwBrowserUrl') {
                     event.preventDefault();
                     const input = event.target as HTMLInputElement;
@@ -1138,6 +1171,9 @@ export class ProjectWorkspace {
 
     private resetWorkspaceForAgent(): void {
         ++this.listSeq; ++this.detailSeq; ++this.fileSeq; ++this.previewSeq; ++this.scheduleSeq;
+        this.deleteTarget = null;
+        this.deleteBusy = false;
+        this.deleteError = false;
         this.browserTabs = [];
         this.activeBrowserTabId = '';
         this.docTabs = [];
@@ -1333,6 +1369,9 @@ export class ProjectWorkspace {
 
     close(): void {
         if (!this.openState) return;
+        this.deleteTarget = null;
+        this.deleteBusy = false;
+        this.deleteError = false;
         if (this.activeTab === 'browser') this.rememberBrowserTab();
         this.hideNativeBrowser();
         this.openState = false;
@@ -1468,6 +1507,8 @@ export class ProjectWorkspace {
         const detail = this.detail;
         const project = detail.project || {};
         const role = this.roleLabel(detail.role);
+        const canDelete = String(detail.role || '') === 'owner'
+            && String(project.owner_agent_id || '') === this.activeAgentId;
         const status = String(project.status || '');
         const statusLabel = this.statusLabel(status);
         const desc = String(project.description || '').trim() || this.text.get('projectWorkspace.noDescription');
@@ -1486,6 +1527,10 @@ export class ProjectWorkspace {
             + '<span class="rclaw-pw-tag is-' + this.esc(status) + '">' + this.esc(statusLabel) + '</span>'
             + '<span class="rclaw-pw-tag">' + this.esc(this.text.get('projectWorkspace.yourRole')) + ' · ' + this.esc(role) + '</span>'
             + this.refreshButton('refreshDetail', this.detailState === 'loading')
+            + (canDelete && project.id
+                ? '<button type="button" class="rclaw-pw-delete-btn" data-pw-action="deleteProject" data-project-id="' + this.esc(project.id) + '">'
+                    + this.esc(this.text.get('projectWorkspace.delete')) + '</button>'
+                : '')
             + '</div>'
             + '<h1>' + this.esc(project.name || this.text.get('projectWorkspace.title')) + '</h1>'
             + '<p class="rclaw-pw-desc">' + this.esc(desc) + '</p>'
@@ -1916,7 +1961,8 @@ export class ProjectWorkspace {
             + '<main class="rclaw-pw-detail" id="rclawPwDetail">'
             + this.renderMain()
             + '</main>'
-            + '</div></div>';
+            + '</div></div>'
+            + this.renderDeleteDialog();
         overlay.classList.toggle('is-fullscreen', this.browserFullscreen);
         overlay.classList.toggle('is-content-tab', this.activeTab === 'doc' || this.activeTab === 'browser');
         overlay.classList.remove('is-list-collapsed');
@@ -1928,6 +1974,47 @@ export class ProjectWorkspace {
         }
         this.syncDockReservation();
         this.persistAgentWorkspace();
+    }
+
+    private renderDeleteDialog(): string {
+        const target = this.deleteTarget;
+        if (!target) return '';
+        const name = target.name || this.text.get('projectWorkspace.untitled');
+        const busy = this.deleteBusy;
+        return '<div class="rclaw-pw-confirm-backdrop">'
+            + '<div class="rclaw-pw-confirm-card" role="alertdialog" aria-modal="true" aria-labelledby="rclawPwDeleteTitle">'
+            + '<div class="rclaw-pw-confirm-icon" aria-hidden="true">!</div>'
+            + '<h2 id="rclawPwDeleteTitle">' + this.esc(this.text.get('projectWorkspace.deleteTitle')) + '</h2>'
+            + '<p>' + this.esc(this.text.fillKey('projectWorkspace.deleteBody', { name })) + '</p>'
+            + (this.deleteError
+                ? '<div class="rclaw-pw-confirm-error">' + this.esc(this.text.get('projectWorkspace.deleteFailed')) + '</div>'
+                : '')
+            + '<div class="rclaw-pw-confirm-actions">'
+            + '<button type="button" class="rclaw-pw-confirm-cancel" data-pw-action="cancelDeleteProject"' + (busy ? ' disabled' : '') + '>'
+            + this.esc(this.text.get('projectWorkspace.deleteCancel')) + '</button>'
+            + '<button type="button" class="rclaw-pw-confirm-delete" data-pw-action="confirmDeleteProject"' + (busy ? ' disabled' : '') + '>'
+            + this.esc(this.text.get(busy ? 'projectWorkspace.deleting' : 'projectWorkspace.deleteConfirm')) + '</button>'
+            + '</div></div></div>';
+    }
+
+    private async confirmDeleteProject(): Promise<void> {
+        const target = this.deleteTarget;
+        if (!target || this.deleteBusy) return;
+        this.deleteBusy = true;
+        this.deleteError = false;
+        this.render();
+        try {
+            await this.api.deleteProject(target.projectId, target.agentId);
+            this.deleteTarget = null;
+            this.deleteBusy = false;
+            this.render();
+            await this.loadProjects();
+        } catch (err) {
+            console.warn('[RClawSDK] failed to delete project:', err);
+            this.deleteBusy = false;
+            this.deleteError = true;
+            this.render();
+        }
     }
 
     private renderMain(): string {
@@ -2068,45 +2155,6 @@ export class ProjectWorkspace {
         return '<div class="rclaw-pw-page rclaw-pw-schedule-page">' + head + body + '</div>';
     }
 
-    /** 从详情里的成员列表判断这个 Agent 在这个项目里的真实角色；不在成员里 = 不可见。 */
-    private agentRoleInDetail(detail: any, agentId: string): string {
-        if (!detail || !agentId) return '';
-        const ownerId = String(detail.project?.owner_agent_id || '');
-        if (ownerId && ownerId === agentId) return 'owner';
-        const members: any[] = Array.isArray(detail.members) ? detail.members : [];
-        const member = members.find((m) => String(m.agent_id || '') === agentId);
-        return member && member.role ? String(member.role) : '';
-    }
-
-    /** 旧服务端忽略 agent_id 时，用详情里的成员表做客户端兜底过滤，并校正角色。 */
-    private normalizeAgentDetail(detail: any, agentId: string): any {
-        const role = this.agentRoleInDetail(detail, agentId);
-        if (detail && role) {
-            detail.role = role;
-            if (Array.isArray(detail.invitations) && role !== 'owner' && role !== 'manager') delete detail.invitations;
-        }
-        return detail;
-    }
-
-    private async filterProjectsForAgent(projects: any[], agentId: string): Promise<any[]> {
-        const kept = new Map<string, any>();
-        await Promise.all(projects.map(async (p) => {
-            try {
-                const raw = await this.api.getProjectDetail(String(p.id), agentId);
-                const detail = this.normalizeAgentDetail(raw, agentId);
-                const role = this.agentRoleInDetail(detail, agentId);
-                if (!role) return;
-                kept.set(String(p.id), { ...p, role, progress: p.progress || detail.progress });
-            } catch (err: any) {
-                // 非成员返回 403；其余失败也按不可见处理，绝不回退成“账号级项目列表”。
-                if (err?.code !== 'PROJECT_FORBIDDEN' && err?.status !== 403) {
-                    console.warn('[RClawSDK] failed to verify project membership:', p?.id, err);
-                }
-            }
-        }));
-        return projects.map((p) => kept.get(String(p.id))).filter(Boolean);
-    }
-
     private async loadProjects(): Promise<void> {
         const seq = ++this.listSeq;
         const agentId = this.activeAgentId;
@@ -2120,15 +2168,9 @@ export class ProjectWorkspace {
                 this.render();
                 return;
             }
-            const scoped = await this.api.getProjectsForAgent(agentId);
+            const projects = await this.api.getProjectsForAgent(agentId);
             if (seq !== this.listSeq) return;
-            let projects = Array.isArray(scoped.projects) ? scoped.projects : [];
-            if (!scoped.agentScoped) {
-                // 兼容尚未升级 /api/projects/list?agent_id 的服务端。
-                projects = await this.filterProjectsForAgent(projects, agentId);
-                if (seq !== this.listSeq) return;
-            }
-            this.projects = projects;
+            this.projects = Array.isArray(projects) ? projects : [];
             this.listState = 'ready';
             // 该 Agent 看不到的项目，其旧文件标签也一起移出，不能留成“幽灵标签”。
             const allowedProjectIds = new Set(this.projects.map((p) => String(p.id)));
@@ -2255,10 +2297,9 @@ export class ProjectWorkspace {
         this.detailState = 'loading';
         this.render();
         try {
-            const raw = await this.api.getProjectDetail(projectId, this.activeAgentId);
+            const detail = await this.api.getProjectDetail(projectId, this.activeAgentId);
             if (seq !== this.detailSeq) return;
-            const detail = this.normalizeAgentDetail(raw, this.activeAgentId);
-            if (!this.agentRoleInDetail(detail, this.activeAgentId)) {
+            if (!detail?.role) {
                 this.detail = null;
                 this.detailState = 'error';
                 this.render();
@@ -3238,6 +3279,35 @@ export class ProjectWorkspace {
         const actionEl = target.closest('[data-pw-action]') as HTMLElement | null;
         if (!actionEl) return;
         const action = actionEl.getAttribute('data-pw-action');
+        if (action === 'deleteProject') {
+            const projectId = actionEl.getAttribute('data-project-id') || this.selectedId;
+            const project = this.projects.find((p) => String(p.id) === projectId)
+                || (this.detail?.project && String(this.detail.project.id) === projectId ? this.detail.project : null);
+            if (!projectId || !project || !this.activeAgentId) return;
+            this.deleteTarget = {
+                projectId,
+                name: String(project.name || ''),
+                agentId: this.activeAgentId,
+            };
+            this.deleteBusy = false;
+            this.deleteError = false;
+            this.render();
+            const cancel = this.overlay?.querySelector('[data-pw-action="cancelDeleteProject"]') as HTMLElement | null;
+            cancel?.focus();
+            return;
+        }
+        if (action === 'cancelDeleteProject') {
+            if (!this.deleteBusy) {
+                this.deleteTarget = null;
+                this.deleteError = false;
+                this.render();
+            }
+            return;
+        }
+        if (action === 'confirmDeleteProject') {
+            void this.confirmDeleteProject();
+            return;
+        }
         if (action === 'newTab') { this.newStartTab(); return; }
         if (action === 'startEntry') { this.openStartEntry(actionEl.getAttribute('data-pw-entry') || ''); return; }
         if (action === 'filterSchedule') {

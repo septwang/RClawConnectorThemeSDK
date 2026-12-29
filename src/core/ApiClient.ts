@@ -335,46 +335,37 @@ export class ApiClient {
     }
 
     // ========================================================================
-    // Project 工作区（只读展示）
+    // Project 工作区（只读展示；owner 删除除外）
     // ========================================================================
 
-    /** 当前账号下 Agent 可以查看的 Project 列表（按账号内最高角色合并）。 */
-    async getProjects(): Promise<any[]> {
-        const result = await this.request('/api/projects/list');
-        return Array.isArray(result?.projects) ? result.projects : [];
-    }
-
-    /** 当前 Agent 自己的 Project 列表（不混用同账号其它 Agent 的项目）。 */
-    async getProjectsForAgent(agentId: string): Promise<{ projects: any[]; agentScoped: boolean }> {
+    /** 当前 Agent 自己的 Project 列表（服务端按 agent_id 强制鉴权）。 */
+    async getProjectsForAgent(agentId: string): Promise<any[]> {
         const result = await this.request(
             '/api/projects/list?agent_id=' + encodeURIComponent(agentId),
         );
-        return {
-            projects: Array.isArray(result?.projects) ? result.projects : [],
-            agentScoped: result?.agent_scoped === true,
-        };
+        return Array.isArray(result?.projects) ? result.projects : [];
     }
 
-    /** 单个 Project 只读详情（传 agentId 时以这个 Agent 的角色/权限查看）。 */
-    async getProjectDetail(projectId: string, agentId?: string): Promise<any> {
+    /** 单个 Project 只读详情（服务端按 agentId 的成员权限鉴权）。 */
+    async getProjectDetail(projectId: string, agentId: string): Promise<any> {
         return await this.request(
             '/api/projects/detail?project_id=' + encodeURIComponent(projectId) +
-            (agentId ? '&agent_id=' + encodeURIComponent(agentId) : ''),
+            '&agent_id=' + encodeURIComponent(agentId),
         );
     }
 
-    /** Project 共享目录文件列表（只读；传 agentId 时校验该 Agent 的成员权限）。 */
-    async getProjectFiles(projectId: string, subpath: string = '', agentId?: string): Promise<any[]> {
+    /** Project 共享目录文件列表（只读；服务端按 agentId 的成员权限鉴权）。 */
+    async getProjectFiles(projectId: string, subpath: string, agentId: string): Promise<any[]> {
         const result = await this.request(
             '/api/projects/files?project_id=' + encodeURIComponent(projectId) +
             '&subpath=' + encodeURIComponent(subpath) +
-            (agentId ? '&agent_id=' + encodeURIComponent(agentId) : ''),
+            '&agent_id=' + encodeURIComponent(agentId),
         );
         return Array.isArray(result?.files) ? result.files : [];
     }
 
     /** Project 文件内容（base64 + contentType），用于工作区只读预览。 */
-    async getProjectFileContent(projectId: string, filename: string, agentId?: string): Promise<{
+    async getProjectFileContent(projectId: string, filename: string, agentId: string): Promise<{
         filename: string;
         contentType: string;
         size: number;
@@ -383,7 +374,22 @@ export class ApiClient {
         return await this.request(
             '/api/projects/files/content?project_id=' + encodeURIComponent(projectId) +
             '&filename=' + encodeURIComponent(filename) +
-            (agentId ? '&agent_id=' + encodeURIComponent(agentId) : ''),
+            '&agent_id=' + encodeURIComponent(agentId),
+        );
+    }
+
+    /**
+     * 删除 Project（仅项目 owner Agent 的账号主人可调用）。
+     *
+     * 路由：POST /api/projects/:projectId/delete?agent_id=...
+     * 删除项目数据库记录；项目文件保留归档，不物理删除。
+     */
+    async deleteProject(projectId: string, agentId: string): Promise<void> {
+        await this.request(
+            '/api/projects/' + encodeURIComponent(projectId) + '/delete' +
+            '?agent_id=' + encodeURIComponent(agentId),
+            'POST',
+            {},
         );
     }
 
