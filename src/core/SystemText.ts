@@ -41,7 +41,8 @@ type Dict = Record<string, string>;
 const DICT: Record<Locale, Dict> = {
   zh: {
     // ── 终态失败码（怎么解决）──────────────────────────────
-        'delete.MAIN_AGENT_CANNOT_DELETE': '主 Agent 不能删除',
+    'delete.MAIN_AGENT_CANNOT_DELETE': '主 Agent 不能删除',
+    'delete.PROJECT_MEMBER_CANNOT_DELETE': '该 Agent 仍是项目 owner 或项目成员，请先转移项目所有权或将其移出项目后再删除',
 'failure.INSUFFICIENT_BALANCE': '模型额度不足，请充值后重试',
     'failure.AUTH_FAILED': '模型鉴权失败，请检查密钥配置',
     'failure.RATE_LIMITED': '请求过于频繁，请稍后重试',
@@ -373,7 +374,8 @@ const DICT: Record<Locale, Dict> = {
 
   en: {
     // ── 终态失败码 ──────────────────────────────────────
-        'delete.MAIN_AGENT_CANNOT_DELETE': 'The main agent cannot be deleted',
+    'delete.MAIN_AGENT_CANNOT_DELETE': 'The main agent cannot be deleted',
+    'delete.PROJECT_MEMBER_CANNOT_DELETE': 'This Agent is still a project owner or member. Transfer ownership or remove it from its projects before deleting.',
 'failure.INSUFFICIENT_BALANCE': 'Model quota exhausted — top up and try again',
     'failure.AUTH_FAILED': 'Model authentication failed — check the API key',
     'failure.RATE_LIMITED': 'Too many requests — try again in a moment',

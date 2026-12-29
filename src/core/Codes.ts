@@ -287,6 +287,8 @@ export type AuthCode = (typeof AUTH_CODES)[keyof typeof AUTH_CODES];
  *       后端不允许下发文案，主题拿这里的码去 SystemText 取文字（中英由 SDK 管）
  */
 export const DELETE_ERROR_CODES = {
+  /** Agent 仍是项目 owner / manager / editor，需先处理项目关系（后端返回 409） */
+  PROJECT_MEMBER_CANNOT_DELETE: 'PROJECT_MEMBER_CANNOT_DELETE',
   /** 主 Agent 不允许删除（后端 registered_groups.is_main = 1 时返回 403） */
   MAIN_AGENT_CANNOT_DELETE: 'MAIN_AGENT_CANNOT_DELETE',
 } as const;
